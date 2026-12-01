@@ -2,7 +2,7 @@
   "name": "git4vsc",
   "displayName": "Git4VSC",
   "description": "%extension.description%",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "publisher": "Listen",
   "license": "MIT",
   "pricing": "Free",
@@ -44,7 +44,7 @@
     "build:webview": "vite build --config vite.config.ts",
     "build:extension": "tsup --config tsup.config.ts",
     "prepackage:vsix": "pnpm --filter \"@git4vsc/*\" build",
-    "package:vsix": "node -e \"require('node:fs').mkdirSync('../../artifacts',{recursive:true})\" && pnpm build && vsce package --no-dependencies --out ../../artifacts/git4vsc-1.0.3.vsix",
+    "package:vsix": "node -e \"require('node:fs').mkdirSync('../../artifacts',{recursive:true})\" && pnpm build && vsce package --no-dependencies --out ../../artifacts/git4vsc-1.0.4.vsix",
     "typecheck": "tsc --noEmit",
     "test:extension": "node ./test/runTest.cjs"
   },
@@ -98,6 +98,7 @@
       { "command": "git4vsc.resolveConflicts", "title": "Resolve Conflicts", "category": "Git4VSC", "icon": "$(merge)" },
       { "command": "git4vsc.openConflict", "title": "Open Merge Editor", "category": "Git4VSC", "icon": "$(diff)" },
       { "command": "git4vsc.markConflictResolved", "title": "Mark Resolved and Open Next", "category": "Git4VSC", "icon": "$(pass)" },
+      { "command": "git4vsc.completeConflictFile", "title": "Save Resolution and Open Next", "category": "Git4VSC", "icon": "$(check)" },
       { "command": "git4vsc.acceptCurrent", "title": "Accept Current", "category": "Git4VSC" },
       { "command": "git4vsc.acceptIncoming", "title": "Accept Incoming", "category": "Git4VSC" },
       { "command": "git4vsc.restartConflict", "title": "Restart Merge for File", "category": "Git4VSC" },
@@ -198,6 +199,12 @@
         "command": "git4vsc.toggleLog",
         "key": "alt+3",
         "when": "workspaceFolderCount > 0"
+      },
+      {
+        "command": "git4vsc.completeConflictFile",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "isMergeEditor && mergeEditorBaseUri =~ /^git4vsc:/"
       }
     ],
     "viewsContainers": {
@@ -218,13 +225,16 @@
         { "type": "webview", "id": "git4vsc.logView", "name": "Log" }
       ],
       "git4vscMergePanel": [
-        { "id": "git4vsc.conflicts", "name": "Merge Conflicts", "when": "git4vsc.hasConflicts" }
+        { "id": "git4vsc.conflicts", "name": "Merge Conflicts", "when": "git4vsc.hasConflictWorkflow" }
       ]
     },
     "menus": {
       "editor/lineNumber/context": [
         { "command": "git4vsc.showFileHistory", "when": "resourceScheme == file", "group": "navigation@-101" },
         { "command": "git4vsc.toggleBlameAnnotations", "when": "resourceScheme == file", "group": "navigation@-100", "toggled": "git4vsc.blameVisible" }
+      ],
+      "editor/title": [
+        { "command": "git4vsc.completeConflictFile", "when": "isMergeEditor && mergeEditorBaseUri =~ /^git4vsc:/", "group": "navigation@1" }
       ],
       "editor/context": [
         { "command": "git4vsc.showFileHistory", "when": "resourceScheme == file", "group": "git4vsc@1" },
@@ -260,13 +270,15 @@
         { "command": "git4vsc.justifyPanel", "when": "view == git4vsc.logView && !git4vsc.busy", "group": "navigation@1" },
         { "command": "git4vsc.operationStatus", "when": "view == git4vsc.logView && git4vsc.busy", "group": "navigation@1" },
         { "command": "git4vsc.openSettings", "when": "view == git4vsc.logView", "group": "navigation@99" },
-        { "command": "git4vsc.resolveConflicts", "when": "view == git4vsc.conflicts", "group": "navigation@1" },
-        { "command": "git4vsc.abortOperation", "when": "view == git4vsc.conflicts", "group": "navigation@2" },
+        { "command": "git4vsc.resolveConflicts", "when": "view == git4vsc.conflicts && git4vsc.hasConflicts", "group": "navigation@1" },
+        { "command": "git4vsc.continueOperation", "when": "view == git4vsc.conflicts && !git4vsc.hasConflicts", "group": "navigation@1" },
+        { "command": "git4vsc.abortOperation", "when": "view == git4vsc.conflicts && git4vsc.operationInProgress", "group": "navigation@2" },
         { "command": "git4vsc.newWorktree", "when": "view == git4vsc.worktrees", "group": "navigation@1" },
         { "command": "git4vsc.refreshWorktrees", "when": "view == git4vsc.worktrees", "group": "navigation@2" },
         { "command": "git4vsc.pruneWorktrees", "when": "view == git4vsc.worktrees", "group": "navigation@3" }
       ],
       "commandPalette": [
+        { "command": "git4vsc.completeConflictFile", "when": "isMergeEditor && mergeEditorBaseUri =~ /^git4vsc:/" },
         { "command": "git4vsc.updateCurrentBranchAvailable", "when": "false" },
         { "command": "git4vsc.pushCurrentBranchAvailable", "when": "false" },
         { "command": "git4vsc.openWorktree", "when": "false" },

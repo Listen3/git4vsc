@@ -4,7 +4,7 @@ Git4VSC 是一个面向 Visual Studio Code 的本地 Git 工作流扩展。它�
 
 项目调用本机 Git CLI；仓库状态、提交图和主要界面由 TypeScript 与 React 实现。产品结构和交互参考了 JetBrains Git4Idea 与 IntelliJ Platform VCS Log 的公开行为，但不复制其代码、图标或专有素材。
 
-> 当前版本：`0.1.6`。日常提交、同步、历史浏览、Worktree 管理和冲突处理流程已经可用，并支持在一个工作区管理多个嵌套仓库。
+> 当前版本：`1.0.4`。冲突处理支持保存并自动打开下一项，所有文件解决后可从 Git Merge 完成当前操作。
 
 ## 功能预览
 
@@ -37,7 +37,7 @@ Git4VSC 是一个面向 Visual Studio Code 的本地 Git 工作流扩展。它�
 
 - 拓扑提交图、虚拟滚动和分页加载，支持普通分叉、Merge 与多父提交。
 - 默认聚焦当前分支，保留上次选择、筛选条件和视图状态，避免重复打开时重新跳动。
-- 持久化缓存当前 HEAD 的首页日志，打开时先恢复缓存，再在后台静默校验；其他仓库按队列预热。
+- 持久化缓存当前 HEAD 的首页日志，打开时先恢复缓存，再在后台静默校验。启动时仅预热优先加载的仓库。
 - Text or hash 支持普通文本、Hash、正则、大小写匹配和最近搜索。
 - 支持 Branch、User、Date、Paths 组合筛选；Paths 使用扩展内的目录/文件选择窗口。
 - Author、Date、Hash 列可独立显示或隐藏，列宽可调整；窗口变化时 Commit 列自动适配剩余空间，时间支持相对格式。
@@ -62,7 +62,7 @@ Git4VSC 是一个面向 Visual Studio Code 的本地 Git 工作流扩展。它�
 
 - Merge、Rebase、Cherry-Pick 或 Revert 发生冲突后，显示持续存在的逐文件冲突列表。
 - 每个文件以 **Current｜Result｜Incoming** 三列打开 VS Code Merge Editor，也可直接接受 Current 或 Incoming。
-- 支持 Mark Resolved and Open Next、重新解决文件，以及 Continue/Abort 当前 Git 操作。
+- 支持保存并暂存当前结果、关闭合并标签并打开下一项。最后一个文件解决后，面板保留完成入口。
 
 ### Git Blame
 
@@ -120,7 +120,7 @@ Git4VSC 是一个面向 Visual Studio Code 的本地 Git 工作流扩展。它�
 
 ### 处理冲突
 
-冲突发生后，从 Merge Conflicts 列表逐个打开文件。完成当前文件后选择 **Mark Resolved and Open Next**，所有文件解决后执行 **Continue**；需要放弃操作时执行 **Abort**。
+冲突发生后，点击状态栏的 **Resolve Conflicts**。解决当前文件后，在合并编辑器工具栏选择 **Save Resolution and Open Next**，或按 `Ctrl+Enter`（macOS 为 `Cmd+Enter`）。所有文件解决后，在 Git Merge 面板选择 **Complete Merge** 或对应的继续操作。需要放弃时可执行 **Abort**。
 
 ## 设置
 
@@ -137,7 +137,7 @@ Git4VSC 是一个面向 Visual Studio Code 的本地 Git 工作流扩展。它�
 
 ## 开发
 
-要求 Node.js 20+、pnpm 11+ 和 Git 2.23+。
+开发环境使用 Node.js 22、pnpm 11.9.0 和 Git 2.23+。
 
 ```bash
 pnpm install

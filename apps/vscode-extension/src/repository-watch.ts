@@ -20,10 +20,6 @@ export function repositoryInvalidations(root: string, gitDir: string, changedPat
   return childPath(root, changedPath) === null ? [] : ['status'];
 }
 
-export function isRepositoryIndex(gitDir: string, changedPath: string): boolean {
-  return childPath(gitDir, changedPath) === 'index';
-}
-
 function childPath(parent: string, child: string): string | null {
   const value = relative(resolve(parent), resolve(child));
   if (value.startsWith('..') || isAbsolute(value)) return null;

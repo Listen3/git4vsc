@@ -11,7 +11,7 @@ import { CommitView, stagedChanges } from './commit-view.js';
 import { LogPanel } from './log-panel.js';
 import { notifyCommitResult } from './operation-notifications.js';
 import { SettingsPanel } from './settings-panel.js';
-import { isRepositoryIndex, repositoryInvalidations } from './repository-watch.js';
+import { repositoryInvalidations } from './repository-watch.js';
 import { findWorkspaceRepositoryRoots, repositoryContainingPath } from './repository-discovery.js';
 import { WorktreeManager, type WorktreeItem } from './worktree-manager.js';
 
@@ -25,7 +25,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const blameAnnotations = new BlameAnnotations(() => manager.all, path => openRepository(dirname(path)));
   const adapters: ScmRepositoryAdapter[] = [];
   const conflictTree = new ConflictTree(() => manager.all);
-  const conflictResolver = new ConflictResolver(() => conflictTree.refresh());
+  const conflictResolver = new ConflictResolver(conflictTree, openRepository);
   const commitRepository = async (repository: RepositoryController | undefined, message: string | undefined, all = false, paths?: readonly string[], selections?: readonly CommitSelection[]): Promise<boolean> => {
     if (repository?.snapshot.status?.changes.some(change => change.conflict)) {
       void vscode.window.showWarningMessage('Resolve all merge conflicts before committing.');
@@ -73,10 +73,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   });
   context.subscriptions.push(commitView, settingsPanel, blameAnnotations, vscode.window.registerWebviewViewProvider('git4vsc.repositories', commitView, { webviewOptions: { retainContextWhenHidden: true } }));
-  context.subscriptions.push(conflictResolver, vscode.window.registerTreeDataProvider('git4vsc.conflicts', conflictTree));
+  context.subscriptions.push(conflictResolver, conflictTree);
   context.subscriptions.push(logPanel, vscode.window.registerWebviewViewProvider('git4vsc.logView', logPanel, { webviewOptions: { retainContextWhenHidden: true } }));
   context.subscriptions.push(worktreeManager, vscode.window.registerTreeDataProvider('git4vsc.worktrees', worktreeManager));
-  context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('git4vsc', new GitContentProvider(() => manager.all)));
+  context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('git4vsc', new GitContentProvider(() => {
+    const active = conflictResolver.activeRepository;
+    return active && !manager.get(active.root) ? [...manager.all, active] : manager.all;
+  })));
 
   const registeredRoots = new Set<string>();
   let viewSyncTimer: NodeJS.Timeout | undefined;
@@ -84,12 +87,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     clearTimeout(viewSyncTimer);
     viewSyncTimer = undefined;
     commitView.refresh();
-    conflictTree.refresh();
+    conflictResolver.refresh();
     worktreeManager.refresh();
     const selected = commitView.selectedRepository() ?? manager.all[0];
     void vscode.commands.executeCommand('setContext', 'git4vsc.hasLinkedWorktrees', Boolean(selected && selected.snapshot.worktrees.length > 1));
-    void vscode.commands.executeCommand('setContext', 'git4vsc.hasConflicts', manager.all.some(candidate => candidate.snapshot.status?.changes.some(change => change.conflict)));
-    void vscode.commands.executeCommand('setContext', 'git4vsc.operationInProgress', manager.all.some(candidate => candidate.snapshot.status?.phase !== 'normal' && candidate.snapshot.status?.phase !== 'detached'));
   };
   const scheduleViewSync = () => {
     viewSyncTimer ??= setTimeout(syncViews, 25);
@@ -101,7 +102,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const adapter = new ScmRepositoryAdapter(repository);
     adapters.push(adapter);
     context.subscriptions.push(adapter);
-    watchRepository(context, repository, scheduleViewSync);
+    watchRepository(context, repository);
     const unsubscribe = repository.onDidChange(scheduleViewSync);
     context.subscriptions.push({ dispose: unsubscribe });
     scheduleViewSync();
@@ -178,11 +179,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ? value
     : vscode.window.activeTextEditor?.document.uri;
 
-  const selectedOperationRepository = (value?: unknown): RepositoryController | undefined => value === undefined
-    ? manager.all.find(repository => repository.snapshot.status?.changes.some(change => change.conflict))
-      ?? manager.all.find(repository => repository.snapshot.status?.phase !== 'normal' && repository.snapshot.status?.phase !== 'detached')
-      ?? manager.all[0]
-    : selectedRepository(value);
+  const selectedOperationRepository = (value: unknown, resolving = false): RepositoryController | undefined => {
+    const isConflictView = value && typeof value === 'object' && 'view' in value && value.view === 'git4vsc.conflicts';
+    if (value !== undefined && !isConflictView) return selectedRepository(value);
+    const repositories = conflictTree.workflowRepositories;
+    const unresolved = resolving ? repositories.find(repository => repository.snapshot.status?.changes.some(change => change.conflict)) : undefined;
+    return unresolved ?? repositories[0] ?? selectedRepository();
+  };
 
   const selectedConflictPaths = (values: readonly unknown[]): { repository: RepositoryController; paths: string[] } | undefined => {
     const repository = selectedRepository(values[0]);
@@ -301,7 +304,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('git4vsc.justifyPanel', () => vscode.commands.executeCommand('workbench.action.alignPanelJustify')),
     vscode.commands.registerCommand('git4vsc.operationStatus', () => undefined),
     vscode.commands.registerCommand('git4vsc.resolveConflicts', async (value?: unknown) => {
-      const repository = selectedOperationRepository(value);
+      const repository = selectedOperationRepository(value, true);
       if (repository) await conflictResolver.start(repository, selectedPath(value));
     }),
     vscode.commands.registerCommand('git4vsc.openConflict', async (value?: unknown) => {
@@ -313,6 +316,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (value === undefined) await conflictResolver.markResolved();
       else await conflictResolver.markResolved(selectedRepository(value), selectedPath(value));
     }),
+    vscode.commands.registerCommand('git4vsc.completeConflictFile', (resource?: unknown) => conflictResolver.completeActiveFile(resource instanceof vscode.Uri ? resource : undefined)),
     vscode.commands.registerCommand/*  */('git4vsc.acceptCurrent', async (...values: unknown[]) => {
       const selection = selectedConflictPaths(values);
       if (selection) await conflictResolver.accept(selection.repository, selection.paths, 'ours');
@@ -337,27 +341,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 }
 
-function watchRepository(context: vscode.ExtensionContext, repository: RepositoryController, refreshViews: () => void): void {
+function watchRepository(context: vscode.ExtensionContext, repository: RepositoryController): void {
   const worktreeWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(repository.root, '**/*'));
   const gitPaths = [...new Set([repository.location.gitDir, repository.location.commonDir ?? repository.location.gitDir])];
   const gitWatchers = gitPaths.map(path => vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path, '**/*')));
   let timer: NodeJS.Timeout | undefined;
-  let activeRefreshes = 0;
-  let ignoreIndexUntil = 0;
   const pending = new Set<ReturnType<typeof repositoryInvalidations>[number]>();
   const schedule = (uri: vscode.Uri) => {
-    if (isRepositoryIndex(repository.location.gitDir, uri.fsPath) && (activeRefreshes > 0 || Date.now() < ignoreIndexUntil)) return;
-    repositoryInvalidations(repository.root, repository.location.gitDir, uri.fsPath, repository.location.commonDir).forEach(part => pending.add(part));
-    if (pending.size === 0) return;
+    const parts = repositoryInvalidations(repository.root, repository.location.gitDir, uri.fsPath, repository.location.commonDir);
+    if (!parts.length) return;
+    parts.forEach(part => pending.add(part));
     clearTimeout(timer);
     timer = setTimeout(() => {
       repository.invalidate(...pending);
       pending.clear();
-      activeRefreshes += 1;
-      void repository.refresh().then(refreshViews).finally(() => {
-        activeRefreshes -= 1;
-        ignoreIndexUntil = Date.now() + 500;
-      });
+      void repository.refresh().catch(() => undefined);
     }, 120);
   };
   for (const watcher of [worktreeWatcher, ...gitWatchers]) {

@@ -1,89 +1,156 @@
 import * as vscode from 'vscode';
 import type { MergeConflict } from '@git4vsc/shared-types';
 import type { RepositoryController } from '@git4vsc/repo-state';
-import { gitResourceUri } from './git-uri.js';
+import { completionLabel, unresolvedCount, type ConflictTree } from './conflict-tree.js';
+import { gitResourceUri, parseGitResourceUri } from './git-uri.js';
 
 export class ConflictResolver implements vscode.Disposable {
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 101);
   private repository: RepositoryController | null = null;
   private activePath: string | null = null;
   private queue: string[] = [];
+  private busy = false;
 
-  constructor(private readonly refreshTree: () => void) {
-    this.status.command = 'git4vsc.markConflictResolved';
-  }
+  constructor(
+    private readonly tree: ConflictTree,
+    private readonly openRepository: (root: string) => Promise<RepositoryController>
+  ) {}
 
   dispose(): void { this.status.dispose(); }
 
-  async start(repository: RepositoryController, preferredPath?: string): Promise<void> {
-    const conflicts = await repository.git.conflicts(repository.location);
-    if (!conflicts.length) {
-      void vscode.window.showInformationMessage('Git4VSC: No unresolved conflicts remain.');
-      return;
+  get activeRepository(): RepositoryController | null { return this.repository; }
+
+  refresh(): void {
+    const repository = this.repository;
+    const path = this.activePath;
+    const snapshot = repository?.snapshot;
+    if (repository && path && snapshot?.status && !snapshot.operation && !snapshot.loading.has('status')
+      && !snapshot.status.changes.some(change => change.conflict && change.path === path)) {
+      void this.run(() => this.advance(repository, [path], true));
     }
-    this.repository = repository;
-    this.queue = conflicts.map(conflict => conflict.path);
-    const conflict = conflicts.find(candidate => candidate.path === preferredPath) ?? conflicts[0]!;
-    await vscode.commands.executeCommand('git4vsc.conflicts.focus');
-    await this.open(repository, conflict.path);
+    this.updatePresentation();
   }
 
-  async open(repository: RepositoryController, path: string): Promise<void> {
+  async start(repository: RepositoryController, preferredPath?: string): Promise<void> {
+    await this.run(async () => {
+      const conflicts = await repository.git.conflicts(repository.location);
+      if (!conflicts.length && !completionLabel(repository.snapshot.status?.phase)) {
+        void vscode.window.showInformationMessage('Git4VSC: No unresolved conflicts remain.');
+        return;
+      }
+      this.setSession(repository, conflicts);
+      this.updatePresentation();
+      await this.tree.focus();
+      const conflict = conflicts.find(candidate => candidate.path === preferredPath) ?? conflicts[0];
+      if (conflict) await this.showConflict(repository, conflict);
+    });
+  }
+
+  open(repository: RepositoryController, path: string): Promise<void> {
+    return this.run(() => this.openPath(repository, path));
+  }
+
+  private async openPath(repository: RepositoryController, path: string): Promise<void> {
     const conflicts = await repository.git.conflicts(repository.location);
     const conflict = conflicts.find(candidate => candidate.path === path);
     if (!conflict) {
       void vscode.window.showInformationMessage(`Git4VSC: ${path} is already resolved.`);
       return;
     }
-    if (this.repository !== repository) {
-      this.repository = repository;
-      this.queue = conflicts.map(candidate => candidate.path);
-    }
-    this.activePath = path;
-    this.updateStatus(conflicts);
+    if (this.repository !== repository) this.setSession(repository, conflicts);
+    await this.showConflict(repository, conflict);
+  }
 
-    const file = vscode.Uri.file(vscode.Uri.joinPath(vscode.Uri.file(repository.root), path).fsPath);
+  private async showConflict(repository: RepositoryController, conflict: MergeConflict): Promise<void> {
+    const { path } = conflict;
+    this.activePath = path;
+    this.updatePresentation();
+    await this.tree.reveal(repository, conflict);
+
     const current = { uri: gitResourceUri(repository, path, ':2'), title: 'Current', detail: repository.snapshot.status?.branch ?? 'HEAD' };
     const incoming = { uri: gitResourceUri(repository, path, ':3'), title: 'Incoming' };
     await vscode.commands.executeCommand('_open.mergeEditor', {
       base: gitResourceUri(repository, path, ':1'),
       input1: current,
       input2: incoming,
-      output: file
+      output: resultUri(repository, path)
     });
     await vscode.commands.executeCommand('merge.columnLayout');
+    await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
   }
 
-  async markResolved(repository = this.repository, path = this.activePath): Promise<void> {
-    if (!repository || !path) return;
-    const file = vscode.Uri.file(vscode.Uri.joinPath(vscode.Uri.file(repository.root), path).fsPath);
-    const document = vscode.workspace.textDocuments.find(candidate => candidate.uri.fsPath === file.fsPath);
-    if (document?.isDirty && !await document.save()) return;
+  completeActiveFile(resource?: vscode.Uri): Promise<void> {
+    return this.run(async () => {
+      const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+      const input = mergeInput(tab);
+      if (!input?.base || !input.result || (resource && input.result.toString() !== resource.toString())) return;
+      const source = parseGitResourceUri(input.base);
+      if (source?.revision !== ':1') return;
+      const repository = this.repository?.root === source.root ? this.repository : await this.openRepository(source.root);
+      if (!isConflictTab(vscode.window.tabGroups.activeTabGroup.activeTab, repository, source.path)) return;
+      await this.resolveFile(repository, source.path);
+    });
+  }
+
+  markResolved(repository = this.repository, path = this.activePath): Promise<void> {
+    return repository && path ? this.run(() => this.resolveFile(repository, path)) : Promise.resolve();
+  }
+
+  private async resolveFile(repository: RepositoryController, path: string): Promise<void> {
+    if (!repository.snapshot.status?.changes.some(change => change.conflict && change.path === path)) return;
+    const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    if (isConflictTab(activeTab, repository, path)) {
+      // The native action also saves temporary merge results and confirms unresolved hunks.
+      const result = await vscode.commands.executeCommand<{ successful: boolean }>('mergeEditor.acceptMerge');
+      if (!result?.successful) return;
+    } else {
+      if (vscode.window.tabGroups.all.some(group => group.tabs.some(tab => isConflictTab(tab, repository, path)))) {
+        await this.openPath(repository, path);
+        return;
+      }
+      const uri = resultUri(repository, path).toString();
+      const document = vscode.workspace.textDocuments.find(candidate => candidate.uri.toString() === uri);
+      if (document?.isDirty && !await document.save()) return;
+    }
+    const conflicts = this.repository !== repository ? await repository.git.conflicts(repository.location) : null;
     await repository.markConflictResolved([path]);
-    await this.advance(repository, path);
+    if (conflicts) this.setSession(repository, conflicts);
+    await this.advance(repository, [path]);
   }
 
-  async accept(repository: RepositoryController, paths: readonly string[], side: 'ours' | 'theirs'): Promise<void> {
+  accept(repository: RepositoryController, paths: readonly string[], side: 'ours' | 'theirs'): Promise<void> {
+    return this.run(() => this.acceptSide(repository, paths, side));
+  }
+
+  private async acceptSide(repository: RepositoryController, paths: readonly string[], side: 'ours' | 'theirs'): Promise<void> {
     const label = side === 'ours' ? 'current' : 'incoming';
     const target = paths.length === 1 ? paths[0] : `${paths.length} files`;
     const confirmed = await vscode.window.showWarningMessage(`Accept ${label} version of ${target}?`, { modal: true }, `Accept ${label}`);
     if (!confirmed) return;
     await repository.acceptConflictSide(paths, side);
-    await this.advance(repository, paths.at(-1) ?? '');
+    await this.advance(repository, paths);
   }
 
-  async restart(repository: RepositoryController, path: string): Promise<void> {
+  restart(repository: RepositoryController, path: string): Promise<void> {
+    return this.run(() => this.restartPath(repository, path));
+  }
+
+  private async restartPath(repository: RepositoryController, path: string): Promise<void> {
     const confirmed = await vscode.window.showWarningMessage(`Restart conflict resolution for ${path}?`, { modal: true, detail: 'The current merge result in this file will be replaced with conflict markers.' }, 'Restart');
     if (!confirmed) return;
     await repository.restoreConflict([path]);
-    await this.open(repository, path);
+    await this.openPath(repository, path);
   }
 
-  async continue(repository: RepositoryController): Promise<void> {
+  continue(repository: RepositoryController): Promise<void> {
+    return this.run(() => this.continueGitOperation(repository));
+  }
+
+  private async continueGitOperation(repository: RepositoryController): Promise<void> {
     const conflicts = await repository.git.conflicts(repository.location);
     if (conflicts.length) {
       void vscode.window.showWarningMessage(`Resolve all ${conflicts.length} conflicts before continuing.`);
-      await this.start(repository, conflicts[0]?.path);
+      await this.openRemaining(repository, conflicts);
       return;
     }
     const phase = repository.snapshot.status?.phase ?? 'normal';
@@ -96,15 +163,18 @@ export class ConflictResolver implements vscode.Disposable {
     await repository.continueOperation();
     const restoredConflicts = await repository.git.conflicts(repository.location);
     if (restoredConflicts.length) {
-      void vscode.window.showWarningMessage('The Git operation completed, but restoring stashed local changes caused conflicts.');
-      await this.start(repository, restoredConflicts[0]?.path);
+      await this.openRemaining(repository, restoredConflicts);
       return;
     }
     this.finishSession();
-    void vscode.window.showInformationMessage('Git operation completed.');
+    void vscode.window.showInformationMessage(phase === 'merging' ? 'Merge completed.' : 'Git operation completed.');
   }
 
-  async abort(repository: RepositoryController): Promise<void> {
+  abort(repository: RepositoryController): Promise<void> {
+    return this.run(() => this.abortGitOperation(repository));
+  }
+
+  private async abortGitOperation(repository: RepositoryController): Promise<void> {
     const phase = repository.snapshot.status?.phase ?? 'operation';
     const confirmed = await vscode.window.showWarningMessage(`Abort the current ${phase} operation?`, { modal: true }, 'Abort');
     if (!confirmed) return;
@@ -112,46 +182,108 @@ export class ConflictResolver implements vscode.Disposable {
     const restoredConflicts = await repository.git.conflicts(repository.location);
     if (restoredConflicts.length) {
       void vscode.window.showWarningMessage('The Git operation was aborted, but restoring stashed local changes caused conflicts.');
-      await this.start(repository, restoredConflicts[0]?.path);
+      await this.openRemaining(repository, restoredConflicts);
       return;
     }
     this.finishSession();
   }
 
-  private async advance(repository: RepositoryController, resolvedPath: string): Promise<void> {
-    this.refreshTree();
+  private async openRemaining(repository: RepositoryController, conflicts: readonly MergeConflict[]): Promise<void> {
+    this.setSession(repository, conflicts);
+    this.updatePresentation();
+    await this.tree.focus();
+    await this.showConflict(repository, conflicts[0]!);
+  }
+
+  private async advance(repository: RepositoryController, resolvedPaths: readonly string[], externalChange = false): Promise<void> {
     const conflicts = await repository.git.conflicts(repository.location);
+    if (this.repository !== repository) this.setSession(repository, conflicts);
+    this.activePath = null;
+    const resolved = new Set(resolvedPaths);
+    for (const conflict of conflicts) resolved.delete(conflict.path);
+    const tabs = vscode.window.tabGroups.all.flatMap(group => group.tabs)
+      .filter(tab => !tab.isDirty && [...resolved].some(path => isConflictTab(tab, repository, path)));
+    if (tabs.length) await vscode.window.tabGroups.close(tabs, true);
     if (!conflicts.length) {
       const phase = repository.snapshot.status?.phase ?? 'normal';
       if (phase === 'normal' || phase === 'detached') {
-        await repository.completeNonOperationConflict();
+        // An external abort can also clear the index conflicts. In that case the user's stash may still need to be restored.
+        if (!externalChange) await repository.completeNonOperationConflict();
         this.finishSession();
-        void vscode.window.showInformationMessage('All conflicts are resolved.');
+        if (!externalChange) void vscode.window.showInformationMessage('All conflicts are resolved.');
         return;
       }
-      this.finishSession();
-      const action = await vscode.window.showInformationMessage('All conflicts are resolved. Complete the Git operation?', 'Continue');
-      if (action === 'Continue') await this.continue(repository);
+      this.updatePresentation();
+      await this.tree.focus();
       return;
     }
     const remaining = new Set(conflicts.map(conflict => conflict.path));
-    const start = Math.max(0, this.queue.indexOf(resolvedPath) + 1);
-    const next = [...this.queue.slice(start), ...this.queue.slice(0, start)].find(path => remaining.has(path)) ?? conflicts[0]!.path;
-    await this.open(repository, next);
+    const start = resolvedPaths.length ? this.queue.indexOf(resolvedPaths.at(-1)!) + 1 : 0;
+    const next = [...this.queue.slice(start), ...this.queue.slice(0, start)].find(path => remaining.has(path));
+    await this.showConflict(repository, conflicts.find(conflict => conflict.path === next) ?? conflicts[0]!);
   }
 
-  private updateStatus(conflicts: readonly MergeConflict[]): void {
-    const index = Math.max(0, this.queue.indexOf(this.activePath ?? ''));
-    this.status.text = `$(diff) Resolve conflict ${index + 1}/${this.queue.length}`;
-    this.status.tooltip = `${this.activePath}\n${conflicts.length} unresolved · Click when the merge result is ready to stage and open the next file.`;
+  private updatePresentation(): void {
+    this.tree.refresh(this.repository, this.activePath);
+    const repository = this.tree.workflowRepositories[0];
+    if (!repository) { this.status.hide(); return; }
+    const count = unresolvedCount(repository.snapshot.status);
+    const label = completionLabel(repository.snapshot.status?.phase);
+    const activePath = repository === this.repository ? this.activePath : null;
+    this.status.backgroundColor = count ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+    if (count && activePath) {
+      this.status.text = count === 1 ? '$(check) Save Resolution · Last Conflict' : `$(check) Save & Next · ${count} Left`;
+      this.status.tooltip = `${activePath}\nSave this file's resolution and move to the next step.`;
+      this.status.command = 'git4vsc.markConflictResolved';
+    } else if (count) {
+      this.status.text = `$(warning) Resolve ${count} ${count === 1 ? 'Conflict' : 'Conflicts'}`;
+      this.status.tooltip = repository.root;
+      this.status.command = { command: 'git4vsc.resolveConflicts', title: 'Resolve Conflicts', arguments: [repository] };
+    } else {
+      this.status.text = `$(check) ${label}`;
+      this.status.tooltip = `All conflicts resolved in ${repository.root}.`;
+      this.status.command = { command: 'git4vsc.continueOperation', title: label!, arguments: [repository] };
+    }
     this.status.show();
+  }
+
+  private async run(action: () => Promise<void>): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      await action();
+    } catch (error) {
+      void vscode.window.showErrorMessage(`Git4VSC: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.busy = false;
+      this.updatePresentation();
+    }
+  }
+
+  private setSession(repository: RepositoryController, conflicts: readonly MergeConflict[]): void {
+    this.repository = repository;
+    this.activePath = null;
+    this.queue = conflicts.map(conflict => conflict.path);
   }
 
   private finishSession(): void {
     this.repository = null;
     this.activePath = null;
     this.queue = [];
-    this.status.hide();
-    this.refreshTree();
   }
+}
+
+function resultUri(repository: RepositoryController, path: string): vscode.Uri {
+  return vscode.Uri.joinPath(vscode.Uri.file(repository.root), path);
+}
+
+function mergeInput(tab: vscode.Tab | undefined): { base?: vscode.Uri; result?: vscode.Uri } | undefined {
+  // VS Code exposes these merge inputs on Tab, but omits their class from the stable API typings.
+  return tab?.input as { base?: vscode.Uri; result?: vscode.Uri } | undefined;
+}
+
+function isConflictTab(tab: vscode.Tab | undefined, repository: RepositoryController, path: string): boolean {
+  const input = mergeInput(tab);
+  return input?.base?.toString() === gitResourceUri(repository, path, ':1').toString()
+    && input.result?.toString() === resultUri(repository, path).toString();
 }

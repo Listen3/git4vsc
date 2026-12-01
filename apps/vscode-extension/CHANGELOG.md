@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.4 - 2026-12-02
+
+- Highlighted unresolved files and the current step in the Git Merge panel and status bar.
+- Added a Merge Editor action to save and stage the current resolution, close its tab, and open the next conflict.
+- Kept an explicit completion action available after the last conflict, with labels for Merge, Rebase, Cherry-Pick, and Revert.
+- Restored the save-and-advance action for reopened merge tabs and refreshed the workflow after terminal staging.
+
 ## 1.0.3 - 2026-09-04
 
 - Prioritized the active repository at startup and discovered additional workspace repositories asynchronously with bounded directory scanning.

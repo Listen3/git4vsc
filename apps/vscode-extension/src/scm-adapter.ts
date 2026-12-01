@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import type { GitChange } from '@git4vsc/shared-types';
 import type { RepositoryController } from '@git4vsc/repo-state';
-import { gitResourceUri } from './git-uri.js';
+import { gitResourceUri, parseGitResourceUri } from './git-uri.js';
 import { statusBarPresentation } from './repository-status.js';
 
 export interface GitResourceState extends vscode.SourceControlResourceState {
@@ -93,9 +93,10 @@ export class GitContentProvider implements vscode.TextDocumentContentProvider {
   constructor(private readonly repositories: () => readonly RepositoryController[]) {}
 
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
-    const request = JSON.parse(decodeURIComponent(uri.query)) as { root: string; path: string; revision: string | null };
+    const request = parseGitResourceUri(uri);
+    if (!request || request.revision === null) return '';
     const repository = this.repositories().find(candidate => candidate.root === request.root);
-    if (!repository || request.revision === null) return '';
+    if (!repository) return '';
     try {
       return await repository.git.show(repository.location, request.path, request.revision);
     } catch {

@@ -89,7 +89,8 @@ export class GitClient {
 
   async status(location: RepositoryLocation, includeMetadata = true): Promise<RepositoryStatus> {
     const [statusResult, refsResult, shallowResult] = await Promise.all([
-      this.runner.run(['-C', location.root, 'status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all']),
+      // Background status reads must leave the index untouched so its watcher can react to real writes.
+      this.runner.run(['--no-optional-locks', '-C', location.root, 'status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all']),
       includeMetadata ? this.runner.run(['-C', location.root, 'for-each-ref', '--format=%(refname)%09%(objectname)%09%(upstream:short)%09%(upstream:trackshort)', 'refs/heads', 'refs/remotes', 'refs/tags']) : null,
       includeMetadata ? this.runner.run(['-C', location.root, 'rev-parse', '--is-shallow-repository']) : null
     ]);

@@ -6,7 +6,7 @@ Focused Git workflows for Visual Studio Code.
 
 **[English](#english) · [简体中文](#简体中文)**
 
-> `1.0.3` — Faster startup for Commit, Commit Log and multi-repository Git workflows.
+> `1.0.4` — Guided conflict resolution with automatic next-file navigation and a persistent finish action.
 
 ## Product tour / 功能预览
 
@@ -48,7 +48,7 @@ Git4VSC brings a focused commit window, a topology-aware Commit Log, branch stat
 - **Commit and file actions:** Compare revisions, Cherry-Pick, Revert, Reset, create branches or tags, export patches, restore files, and apply selected file changes.
 - **Branch and Worktree workflows:** Manage branches, tags, remotes, and worktrees; create, open, lock, prune, or safely remove linked worktrees.
 - **Smart operations and Stash:** When local changes block Update or Checkout, stash and restore them automatically; create, apply, pop, drop, inspect, or branch from Git stashes.
-- **Guided conflicts:** Resolve files one by one in a Current / Result / Incoming column layout, then continue or abort Merge, Rebase, Cherry-Pick, or Revert.
+- **Guided conflicts:** See what remains in Git Merge. Use **Save Resolution and Open Next** to save, stage, and close each resolved file. After the last file, use the completion action in Git Merge to finish the current operation.
 - **Git Blame:** Toggle time-colored annotations from the line-number menu and open the blamed commit in Commit Log from its hover.
 - **File History:** Open rename-aware history from the editor and continue working in the same Commit Log workspace.
 - **Optional AI messages:** Generate a commit message from the selected changes through your own OpenAI-compatible endpoint.
@@ -116,7 +116,7 @@ Git4VSC 为 VS Code 提供聚焦的 Commit 工具窗口、拓扑 Commit Log、�
 - **提交与文件操作：** 比较版本、Cherry-Pick、Revert、Reset、创建分支或 Tag、导出 Patch、恢复文件和选择性应用变更。
 - **分支与 Worktree：** 管理分支、Tag、Remote 和 Worktree，并支持创建、打开、锁定、Prune 与安全删除链接工作树。
 - **Smart Operation 与 Stash：** 本地修改阻塞 Update/Checkout 时自动暂存并恢复；支持创建、Apply、Pop、Drop、查看 Stash 或从 Stash 建分支。
-- **冲突流程：** 在 Current / Result / Incoming 三列 Merge Editor 中逐个解决文件，然后 Continue 或 Abort Merge、Rebase、Cherry-Pick、Revert。
+- **冲突流程：** 在 Git Merge 查看剩余文件。在 Merge Editor 点击 **Save Resolution and Open Next**，即可保存、暂存并关闭当前标签，再进入下一项。最后一个文件处理完后，从 Git Merge 完成当前操作。
 - **Git Blame：** 从编辑器行号菜单开关注释，悬浮时查看详情并在 Commit Log 中定位对应提交。
 - **文件历史：** 从编辑器打开支持重命名跟踪的 File History，并继续在同一个 Commit Log 工作区操作。
 - **可选 AI 消息：** 通过用户自己的 OpenAI-compatible 服务，根据本次选中变更生成提交信息。

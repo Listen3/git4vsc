@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { isRepositoryIndex, repositoryInvalidations } from '../src/repository-watch.js';
+import { repositoryInvalidations } from '../src/repository-watch.js';
 
 describe('repository file watching', () => {
   const root = join('repo', 'project');
@@ -18,7 +18,6 @@ describe('repository file watching', () => {
 
   it('recognizes index changes but ignores temporary lock churn', () => {
     expect(repositoryInvalidations(root, gitDir, join(gitDir, 'index'))).toEqual(['status']);
-    expect(isRepositoryIndex(gitDir, join(gitDir, 'index'))).toBe(true);
     expect(repositoryInvalidations(root, gitDir, join(gitDir, 'index.lock'))).toEqual([]);
   });
 
